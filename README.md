@@ -7,12 +7,15 @@ It runs as one small container with no build step, and it can read Blocky's quer
 
 ## Features
 
-- **Dashboard**: query count, blocked share, cache hit rate, average response time and active clients, for the last hour up to 30 days. A stacked timeline shows allowed vs. blocked queries. Lists show the top domains (full or grouped by base domain), top blocked domains, top clients with their blocked share, and response and record types. Click a column, domain, client or type to open the matching queries.
-- **Query log**: filter by time range, domain, client, response type and record type, page through the results, or follow new queries in live mode.
+- **Dashboard**: query count, blocked share, cache hit rate, average response time and active clients, for the last hour up to 30 days. A stacked timeline shows allowed vs. blocked queries. Lists show the top domains (full or grouped by base domain), top blocked domains, top clients with their blocked share, and response types, record types and response codes.
+- **Breakdowns**: how many queries each upstream resolver answered and how fast, and which denylist group blocked how many queries. Click a column, domain, client, upstream, group or type to open the matching queries.
+- **Query log**: filter by time range, domain, client, response type and record type, page through the results, or follow new queries in live mode. Filters for an upstream, a block group or a response code come from the dashboard, or from clicking them in the table.
 - **Blocking control**: blocking status in the header. Pause for 5 min, 15 min, 1 h or until resumed, optionally only for some groups. Resume with one click.
 - **DNS lookup**: resolve a name through Blocky and see how it was answered (blocked, cached, resolved…) and why.
 - **Maintenance**: refresh the allow- and denylists, flush the cache, and see list sizes per group and the cache size.
 - Light and dark themes (following the system), works on phones, optional basic auth.
+
+![Breakdowns](docs/breakdowns.png)
 
 ![Query log](docs/query-log.png)
 
@@ -88,13 +91,15 @@ GRANT SELECT ON log_entries TO blocky_dash;
 
 ### MySQL / MariaDB
 
-Paste Blocky's go-sql-driver DSN unchanged (`mysql://user:pass@host:3306/db` URLs also work). The `loc`, `tls` and `timeout` parameters are honoured.
+Paste Blocky's go-sql-driver DSN unchanged (`mysql://user:pass@host:3306/db` URLs also work). The `loc`, `tls` and `timeout` parameters are honoured. The "Blocked by group" breakdown needs MySQL 8.0+ or MariaDB 10.0.5+; on MySQL 5.7 the rest of the dashboard works without it.
 
 ```yaml
 QUERY_LOG_TYPE: mysql
 QUERY_LOG_TARGET: blocky_dash:change-me@tcp(mariadb:3306)/blocky?charset=utf8mb4&parseTime=True&loc=Local
 TZ: Europe/Berlin   # same as the Blocky container, because of loc=Local
 ```
+
+With `loc=Local`, Blocky stores wall-clock times without a zone. Blocky Dash accounts for daylight saving time changes. Only the hour that repeats when the clocks go back is ambiguous: its queries may be counted in the wrong hour.
 
 ```sql
 CREATE USER 'blocky_dash'@'%' IDENTIFIED BY 'change-me';
@@ -149,7 +154,7 @@ statistics:
   enable: true
 ```
 
-The dashboard then shows Blocky's rolling 24-hour statistics. The query log page needs a query log.
+The dashboard then shows Blocky's rolling 24-hour statistics. The query log page, and the upstream and block group breakdowns, need a query log.
 
 ## Good to know
 
@@ -165,7 +170,7 @@ The frontend uses these endpoints, and they are handy for scripts and homepage w
 |---|---|
 | `GET /api/info` | Version, configured sources, time of the newest query log entry |
 | `GET /api/stats?range=24h` | Aggregated statistics from the query log (`range`: `15m`, `1h`, `6h`, `24h`, `7d`, `30d`, `90d`, or `from`/`to` in epoch ms) |
-| `GET /api/logs?range=1h&q=&client=&responseType=&queryType=&limit=50&offset=0` | Query log entries, newest first |
+| `GET /api/logs?range=1h&q=&client=&responseType=&queryType=&limit=50&offset=0` | Query log entries, newest first. Also filters by `upstream` (e.g. `tcp+udp:1.1.1.1`), `group` (denylist group) and `responseCode` (e.g. `NXDOMAIN`) |
 | `GET /api/blocky/status` | Blocking status |
 | `GET /api/blocky/stats` | Blocky's own 24-hour statistics, normalized |
 | `POST /api/blocky/enable`, `POST /api/blocky/disable` | Body `{"duration": "5m", "groups": ["ads"]}`, both optional |
@@ -184,7 +189,19 @@ npm run dev        # dashboard on http://localhost:8080 with the demo SQLite log
 npm test
 ```
 
-The tests run one generated query log through the SQLite, PostgreSQL ([PGlite](https://pglite.dev)) and CSV sources and compare every result with an in-memory reference. MySQL query generation is checked, but no test runs against a MySQL server.
+The tests run one generated query log through the SQLite, PostgreSQL ([PGlite](https://pglite.dev)) and CSV sources and compare every result with an in-memory reference.
+
+`npm run test:db` runs the same suite against real PostgreSQL, MySQL and MariaDB servers, with the tables Blocky creates (and both MySQL time zone layouts, `loc=UTC` and `loc=Local`). It drops and recreates its tables, so point it at throwaway databases. Each server is skipped unless its variable is set:
+
+```sh
+TZ=Europe/Berlin \
+TEST_POSTGRES_URL=postgres://blocky:blocky@127.0.0.1:5432/blocky \
+TEST_MYSQL_DSN='root:blocky@tcp(127.0.0.1:3306)/blocky' \
+TEST_MARIADB_DSN='root:blocky@tcp(127.0.0.1:3307)/blocky' \
+npm run test:db
+```
+
+CI starts these servers as service containers on every pull request.
 
 ### Releases
 
@@ -204,7 +221,7 @@ If there is something to release, the workflow:
 3. creates a GitHub release with the generated notes;
 4. builds and pushes the Docker image to `ghcr.io` (tags `x.y.z`, `x.y`, `x` and `latest`).
 
-Merge pull requests with **squash merging**, so that the pull request title becomes the commit message on `main`. The [`pr-title.yml`](.github/workflows/pr-title.yml) check makes sure the title is a valid Conventional Commit. With merge commits or rebasing, the individual commit messages count instead. [`ci.yml`](.github/workflows/ci.yml) runs the tests and a Docker build on every pull request.
+Merge pull requests with **squash merging**, so that the pull request title becomes the commit message on `main`. The [`pr-title.yml`](.github/workflows/pr-title.yml) check makes sure the title is a valid Conventional Commit. With merge commits or rebasing, the individual commit messages count instead. [`ci.yml`](.github/workflows/ci.yml) runs the tests, the database tests and a Docker build on every pull request.
 
 ```
 server/            Node.js server: config, Blocky API client, HTTP routes

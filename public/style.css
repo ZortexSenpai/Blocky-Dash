@@ -886,6 +886,19 @@ button.rank-row:hover {
   white-space: nowrap;
 }
 
+.rank-row.has-detail {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "name detail value" "bar bar bar";
+}
+
+.rank-detail {
+  grid-area: detail;
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .rank-value {
   grid-area: value;
   font-variant-numeric: tabular-nums;
@@ -920,6 +933,66 @@ button.rank-row:hover {
 .rank-empty {
   padding: 12px 0;
   color: var(--text-2);
+}
+
+.card-note {
+  margin: 12px 0 0;
+}
+
+/* ---------- Filter chips ---------- */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: -4px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 0 4px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.chip-label {
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.chip-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.chip-remove {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chip-remove:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 
 /* ---------- Blocky card ---------- */

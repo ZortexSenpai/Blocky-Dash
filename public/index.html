@@ -150,9 +150,23 @@
             <div class="card-head"><h2>Response types</h2></div>
             <ol id="response-types" class="rank"></ol>
           </section>
+          <section class="card" id="upstreams-card">
+            <div class="card-head"><h2>Upstream resolvers</h2></div>
+            <ol id="upstreams" class="rank"></ol>
+            <p class="card-note muted small">Queries forwarded to each upstream, with its average response time.</p>
+          </section>
+          <section class="card" id="block-lists-card">
+            <div class="card-head"><h2>Blocked by group</h2></div>
+            <ol id="block-lists" class="rank"></ol>
+            <p class="card-note muted small">A query that matched several denylist groups counts for the first one in alphabetical order.</p>
+          </section>
           <section class="card">
             <div class="card-head"><h2>Query types</h2></div>
             <ol id="query-types" class="rank"></ol>
+          </section>
+          <section class="card">
+            <div class="card-head"><h2>Response codes</h2></div>
+            <ol id="response-codes" class="rank"></ol>
           </section>
           <section class="card" id="blocky-card">
             <div class="card-head"><h2>Blocky</h2></div>
@@ -216,6 +230,8 @@
         <span class="spacer"></span>
         <label class="switch"><input type="checkbox" id="log-live"><span>Live</span></label>
       </div>
+
+      <div class="chips" id="log-chips" aria-label="More filters" hidden></div>
 
       <div id="logs-alert" class="alert" hidden></div>
 

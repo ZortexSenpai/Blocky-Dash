@@ -8,7 +8,7 @@
 import { open, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HttpError } from '../range.js';
-import { BLOCKED, CACHED, RESOLVED, baseDomain, bucketCount } from './common.js';
+import { BLOCKED, CACHED, RESOLVED, baseDomain, blockGroupOf, bucketCount, upstreamOf, upstreamsFromReasons } from './common.js';
 
 const FILE_RE = /^(\d{4})-(\d{2})-(\d{2})_.*\.log$/;
 const DAY_MS = 86_400_000;
@@ -123,6 +123,8 @@ export function aggregate(entries, { from, to, bucketSeconds, domains = 'full', 
   const responseCodes = new Map();
   const doms = new Map();
   const blockedDoms = new Map();
+  const blockLists = new Map();
+  const upstreams = new Map();
 
   for (const e of entries) {
     if (!(e.time >= from && e.time < to)) continue;
@@ -147,7 +149,18 @@ export function aggregate(entries, { from, to, bucketSeconds, domains = 'full', 
     inc(responseCodes, e.responseCode);
     const domain = domains === 'base' ? baseDomain(e.questionName) : e.questionName;
     inc(doms, domain);
-    if (isBlocked) inc(blockedDoms, domain);
+    if (isBlocked) {
+      inc(blockedDoms, domain);
+      inc(blockLists, blockGroupOf(e.reason));
+    } else if (e.responseType === RESOLVED) {
+      const u = upstreams.get(e.reason) ?? { reason: e.reason, count: 0, dur_sum: 0, dur_n: 0 };
+      u.count++;
+      if (e.durationMs !== null && Number.isFinite(e.durationMs)) {
+        u.dur_sum += e.durationMs;
+        u.dur_n++;
+      }
+      upstreams.set(e.reason, u);
+    }
   }
 
   return {
@@ -163,12 +176,17 @@ export function aggregate(entries, { from, to, bucketSeconds, domains = 'full', 
     topDomains: top(doms, n),
     topBlocked: top(blockedDoms, n),
     topClients: top(clients, n).map((c) => ({ ...c, blocked: clientBlocked.get(c.name) ?? 0 })),
+    upstreams: upstreamsFromReasons(upstreams.values(), n),
+    blockLists: top(blockLists, n),
   };
 }
 
-export function matchesFilter(e, { q, client, responseType, queryType }) {
+export function matchesFilter(e, { q, client, responseType, queryType, responseCode, upstream, group }) {
   if (responseType && e.responseType !== responseType) return false;
   if (queryType && e.questionType !== queryType) return false;
+  if (responseCode && e.responseCode !== responseCode) return false;
+  if (upstream && (e.responseType !== RESOLVED || upstreamOf(e.reason) !== upstream)) return false;
+  if (group && (e.responseType !== BLOCKED || blockGroupOf(e.reason) !== group)) return false;
   if (q && !e.questionName.toLowerCase().includes(q.toLowerCase())) return false;
   if (client) {
     const c = client.toLowerCase();

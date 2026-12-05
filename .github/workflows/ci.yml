@@ -29,6 +29,54 @@ jobs:
       - run: npm ci
       - run: npm test
 
+  # The query log suite against real servers, with the schemas Blocky creates.
+  databases:
+    name: Database tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: blocky
+          POSTGRES_PASSWORD: blocky
+          POSTGRES_DB: blocky
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U blocky -d blocky"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: blocky
+          MYSQL_DATABASE: blocky
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pblocky"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: blocky
+          MARIADB_DATABASE: blocky
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    env:
+      # Not UTC, so that MySQL's zone-less DATETIME handling (loc=Local) is really exercised.
+      TZ: Europe/Berlin
+      TEST_POSTGRES_URL: postgres://blocky:blocky@127.0.0.1:5432/blocky
+      TEST_MYSQL_DSN: root:blocky@tcp(127.0.0.1:3306)/blocky
+      TEST_MARIADB_DSN: root:blocky@tcp(127.0.0.1:3307)/blocky
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:db
+
   docker:
     name: Docker build
     runs-on: ubuntu-latest

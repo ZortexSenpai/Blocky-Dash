@@ -30,6 +30,9 @@ export function denseTimeline(from, to, bucketSeconds, rows) {
 
 export const nameCounts = (rows) => rows.map((r) => ({ name: r.name ?? '', count: num(r.count) }));
 
+/** Sorts { name, count } by count (desc), then name, like the SQL queries do. */
+export const byCountThenName = (a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
 /**
  * Parses timestamps as stored by Blocky's SQLite writer ("2006-01-02 15:04:05.999999999-07:00")
  * and similar Go formats. Strings without a zone are read as local time.
@@ -44,6 +47,45 @@ export function parseGoTime(value) {
   let zone = m[4] ?? '';
   if (zone && zone !== 'Z' && !zone.includes(':')) zone = `${zone.slice(0, 3)}:${zone.slice(3)}`;
   return Date.parse(`${m[1]}T${m[2]}${frac}${zone}`);
+}
+
+/** The upstream in a reason like "RESOLVED (tcp+udp:1.1.1.1)"; the reason itself otherwise. */
+export function upstreamOf(reason) {
+  const m = /^RESOLVED \((.*)\)$/.exec(reason ?? '');
+  return m ? m[1] : (reason ?? '');
+}
+
+export const upstreamReason = (upstream) => `RESOLVED (${upstream})`;
+
+/**
+ * The (first) blocklist group in a block reason. Blocky writes
+ * "BLOCKED[ IP|CNAME] (group: rule[, group: rule…])", or "BLOCKED (group[, group…])"
+ * in older versions and with log privacy. Groups are sorted, so this is the
+ * alphabetically first matching group. Must match DIALECTS[*].blockGroup in sql.js.
+ */
+export function blockGroupOf(reason) {
+  const m = /\(([^:,)]*)/.exec(reason ?? '');
+  return m ? m[1] : '';
+}
+
+/**
+ * Merges rows of { reason, count, dur_sum, dur_n } (one per RESOLVED reason) into
+ * upstreams of { name, count, avgMs }, sorted by count, at most `top` of them.
+ */
+export function upstreamsFromReasons(rows, top = Infinity) {
+  const byName = new Map();
+  for (const r of rows) {
+    const name = upstreamOf(r.reason);
+    const cur = byName.get(name) ?? { name, count: 0, durSum: 0, durN: 0 };
+    cur.count += num(r.count);
+    cur.durSum += num(r.dur_sum);
+    cur.durN += num(r.dur_n);
+    byName.set(name, cur);
+  }
+  return [...byName.values()]
+    .map(({ name, count, durSum, durN }) => ({ name, count, avgMs: durN ? durSum / durN : null }))
+    .sort(byCountThenName)
+    .slice(0, top);
 }
 
 const SECOND_LEVEL = new Set(['co', 'com', 'net', 'org', 'gov', 'edu', 'ac', 'or', 'ne', 'go', 'gv', 'mil']);

@@ -254,7 +254,16 @@ export class TimelineChart {
  *          label?: (item) => string, title?: (item) => string, total?: number, empty?: string}} opts
  */
 export function renderRankList(ol, items, opts = {}) {
-  const { tone = () => 'allowed', stacked = false, onSelect, label = (i) => i.name || '(empty)', total, empty = 'No data' } = opts;
+  const {
+    tone = () => 'allowed',
+    stacked = false,
+    onSelect,
+    selectable = () => true,
+    label = (i) => i.name || '(empty)',
+    detail,
+    total,
+    empty = 'No data',
+  } = opts;
   if (!items.length) {
     ol.replaceChildren(h('li', { class: 'rank-empty' }, empty));
     return;
@@ -280,10 +289,18 @@ export function renderRankList(ol, items, opts = {}) {
       if (total) title += ` (${fmtPct(item.count, total)})`;
       if (stacked && item.blocked !== null && item.blocked !== undefined) title += `, ${fmtInt(item.blocked)} blocked`;
       if (opts.title) title = opts.title(item);
-      const children = [h('span', { class: 'rank-name' }, name), h('span', { class: 'rank-value' }, fmtCompact(item.count)), h('span', { class: 'rank-track' }, bars)];
-      const row = onSelect
-        ? h('button', { class: 'rank-row', type: 'button', title, onclick: () => onSelect(item) }, children)
-        : h('div', { class: 'rank-row', title }, children);
+      const extra = detail?.(item);
+      const children = [
+        h('span', { class: 'rank-name' }, name),
+        extra ? h('span', { class: 'rank-detail' }, extra) : null,
+        h('span', { class: 'rank-value' }, fmtCompact(item.count)),
+        h('span', { class: 'rank-track' }, bars),
+      ];
+      const cls = `rank-row${detail ? ' has-detail' : ''}`;
+      const row =
+        onSelect && selectable(item)
+          ? h('button', { class: cls, type: 'button', title, onclick: () => onSelect(item) }, children)
+          : h('div', { class: cls, title }, children);
       return h('li', {}, row);
     }),
   );

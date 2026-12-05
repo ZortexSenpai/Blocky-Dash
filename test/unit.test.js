@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import { normalizeBlockyStats } from '../server/blocky.js';
 import { loadConfig } from '../server/config.js';
 import { alignStart, chooseBucket, parseLogQuery, resolveRange } from '../server/range.js';
-import { baseDomain, parseGoTime } from '../server/sources/common.js';
+import { baseDomain, blockGroupOf, parseGoTime, upstreamOf, upstreamsFromReasons } from '../server/sources/common.js';
 import { parseTsv } from '../server/sources/csv.js';
+import { DIALECTS, SqlSource, offsetChanges } from '../server/sources/sql.js';
 import { goDurationMs, parseMysqlDsn, parsePostgresDsn } from '../server/sources/dsn.js';
 
 test('parses go-sql-driver MySQL DSNs as used in Blocky configs', () => {
@@ -99,6 +100,101 @@ test('config validation', () => {
   assert.throws(() => loadConfig({ QUERY_LOG_TYPE: 'csv', QUERY_LOG_TARGET: '/x', QUERY_LOG_TABLE: 'x; drop' }), /table name/);
   assert.throws(() => loadConfig({ AUTH_USERNAME: 'a' }), /both/);
   assert.throws(() => loadConfig({ BLOCKY_URL: 'blocky:4000' }), /BLOCKY_URL/);
+});
+
+test('takes block groups and upstreams out of Blocky reasons', () => {
+  const groups = {
+    'BLOCKED (ads: doubleclick.net)': 'ads',
+    'BLOCKED (smart-tv: tv.example.com, tracking: example.com)': 'smart-tv',
+    'BLOCKED IP (malware: 2001:db8::1)': 'malware',
+    'BLOCKED CNAME (social: /^(www\\.)?tiktok\\.com$/)': 'social',
+    'BLOCKED (kids, social)': 'kids',
+    'BLOCKED (ads)': 'ads',
+    'BLOCKED (ALLOWLIST ONLY)': 'ALLOWLIST ONLY',
+    'BLOCKED ()': '',
+    BLOCKED: '',
+    '': '',
+  };
+  for (const [reason, group] of Object.entries(groups)) assert.equal(blockGroupOf(reason), group, reason);
+  assert.equal(blockGroupOf(null), '');
+
+  assert.equal(upstreamOf('RESOLVED (tcp+udp:1.1.1.1)'), 'tcp+udp:1.1.1.1');
+  assert.equal(upstreamOf('RESOLVED (https://dns.example.com/q?x=(1))'), 'https://dns.example.com/q?x=(1)');
+  assert.equal(upstreamOf('RESOLVED'), 'RESOLVED');
+
+  // Rows per reason merge into one upstream, with the average over rows that have a duration.
+  assert.deepEqual(
+    upstreamsFromReasons([
+      { reason: 'RESOLVED (b)', count: 2, dur_sum: 30, dur_n: 2 },
+      { reason: 'RESOLVED (a)', count: '3', dur_sum: '30', dur_n: '3' },
+      { reason: 'b', count: 1, dur_sum: null, dur_n: 0 },
+      { reason: 'RESOLVED (c)', count: 1, dur_sum: null, dur_n: 0 },
+    ]),
+    [
+      { name: 'a', count: 3, avgMs: 10 },
+      { name: 'b', count: 3, avgMs: 15 },
+      { name: 'c', count: 1, avgMs: null },
+    ],
+  );
+  assert.equal(upstreamsFromReasons([{ reason: 'RESOLVED (a)', count: 1 }, { reason: 'RESOLVED (b)', count: 2 }], 1).length, 1);
+});
+
+test('stats work without REGEXP_SUBSTR (MySQL 5.7), minus the group breakdown', async () => {
+  const conn = {
+    exec: async (sql) => {
+      if (sql.includes('REGEXP_SUBSTR')) throw new Error('FUNCTION blocky.REGEXP_SUBSTR does not exist');
+      return [];
+    },
+  };
+  const stats = await new SqlSource('mysql', conn).stats({ from: 0, to: 3_600_000, bucketSeconds: 60 });
+  assert.equal(stats.blockLists, null);
+  assert.deepEqual(stats.upstreams, []);
+  assert.equal(stats.summary.queries, 0);
+});
+
+test('MySQL loc=Local buckets stay right across a DST change', () => {
+  const saved = process.env.TZ;
+  try {
+    process.env.TZ = 'Europe/Berlin';
+    const from = Date.UTC(2026, 9, 21, 15, 0); // CEST, +02:00
+    const to = Date.UTC(2026, 10, 20, 15, 0); // CET, +01:00
+    assert.deepEqual(offsetChanges(from, to), [{ at: Date.UTC(2026, 9, 25, 1), delta: -3600 }]);
+    assert.deepEqual(offsetChanges(Date.UTC(2026, 10, 1), Date.UTC(2026, 11, 1)), []);
+
+    // What MySQL computes on wall-clock DATETIMEs, with the CASE terms from the dialect.
+    const wall = (t) => t - new Date(t).getTimezoneOffset() * 60_000;
+    const sec = 43_200;
+    const b = DIALECTS.mysql.bucket(from, sec, { to, localTime: true });
+    assert.equal((b.sql.match(/CASE WHEN/g) ?? []).length, 1);
+    const [, at, delta] = b.params;
+    const mysqlBucket = (t) => Math.floor(((wall(t) - wall(from)) / 1000 - (wall(t) >= wall(at.getTime()) ? delta : 0)) / sec);
+    for (let t = from; t < to; t += 3_599_000) {
+      // The hour that repeats when clocks go back cannot be told apart in a zone-less DATETIME.
+      if (t >= Date.UTC(2026, 9, 25, 0) && t < Date.UTC(2026, 9, 25, 1)) continue;
+      assert.equal(mysqlBucket(t), Math.floor((t - from) / 1000 / sec), new Date(t).toISOString());
+    }
+    assert.deepEqual(DIALECTS.mysql.bucket(from, sec, { to, localTime: false }).params.length, 2);
+
+    process.env.TZ = 'America/New_York';
+    assert.deepEqual(offsetChanges(Date.UTC(2026, 2, 1), Date.UTC(2026, 11, 1)), [
+      { at: Date.UTC(2026, 2, 8, 7), delta: 3600 },
+      { at: Date.UTC(2026, 10, 1, 6), delta: -3600 },
+    ]);
+  } finally {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  }
+});
+
+test('validates the query log filters', () => {
+  const parse = (q) => parseLogQuery(new URLSearchParams(q), Date.UTC(2026, 0, 1));
+  const f = parse('upstream=tcp%2Budp%3A1.1.1.1&group=smart-tv&responseCode=NXDOMAIN');
+  assert.equal(f.upstream, 'tcp+udp:1.1.1.1');
+  assert.equal(f.group, 'smart-tv');
+  assert.equal(f.responseCode, 'NXDOMAIN');
+  assert.equal(parse('group=&upstream=').group, undefined);
+  assert.throws(() => parse('responseCode=no%20error'), /responseCode/);
+  assert.throws(() => parse(`group=${'x'.repeat(129)}`), /group/);
 });
 
 test('normalizes Blocky /api/stats', () => {

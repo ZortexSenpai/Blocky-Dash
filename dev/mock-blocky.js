@@ -6,7 +6,7 @@ import { aggregate } from '../server/sources/csv.js';
 import { generateEntries } from './generate.js';
 
 const port = Number(process.argv[2] ?? 4000);
-const groups = ['ads', 'tracking', 'malware'];
+const groups = ['ads', 'malware', 'smart-tv', 'tracking'];
 let enabled = true;
 let disabledGroups = [];
 let reenableAt = null;
@@ -60,7 +60,7 @@ function stats() {
     topDomains: s.topDomains,
     topBlockedDomains: s.topBlocked,
     topClients: s.topClients.map(({ name, count }) => ({ name, count })),
-    lists: { denylist: { ads: 184_312, tracking: 61_207, malware: 23_874 }, allowlist: { ads: 14 } },
+    lists: { denylist: { ads: 184_312, tracking: 61_207, malware: 23_874, 'smart-tv': 1_208 }, allowlist: { ads: 14 } },
     cache: { entries: cacheEntries },
   };
 }
