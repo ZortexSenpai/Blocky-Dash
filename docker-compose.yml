@@ -1,0 +1,58 @@
+# Example stack: Blocky logging to PostgreSQL, with Blocky Dash reading the same database.
+# See README.md for MySQL, SQLite and CSV variants.
+#
+# Blocky's config.yml for this stack needs at least:
+#
+#   ports:
+#     dns: 53
+#     http: 4000
+#   queryLog:
+#     type: postgresql
+#     target: postgres://blocky:blocky@postgres:5432/blocky
+#     logRetentionDays: 30
+#   statistics:          # optional (Blocky v0.32+): list sizes and cache size on the dashboard
+#     enable: true
+
+services:
+  blocky:
+    image: ghcr.io/0xerr0r/blocky:latest
+    restart: unless-stopped
+    ports:
+      - "53:53/tcp"
+      - "53:53/udp"
+    environment:
+      TZ: Europe/Berlin
+    volumes:
+      - ./config.yml:/app/config.yml:ro
+    depends_on:
+      - postgres
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: blocky
+      POSTGRES_PASSWORD: blocky
+      POSTGRES_DB: blocky
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  blocky-dash:
+    image: ghcr.io/zortexsenpai/blocky-dash:latest
+    # build: .                              # or build the image from this checkout
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      TZ: Europe/Berlin                     # use the same time zone as Blocky
+      BLOCKY_URL: http://blocky:4000
+      QUERY_LOG_TYPE: postgresql
+      QUERY_LOG_TARGET: postgres://blocky:blocky@postgres:5432/blocky
+      # AUTH_USERNAME: admin
+      # AUTH_PASSWORD: change-me
+    depends_on:
+      - blocky
+      - postgres
+
+volumes:
+  postgres-data:

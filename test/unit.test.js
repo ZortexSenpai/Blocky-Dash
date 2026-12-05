@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { normalizeBlockyStats } from '../server/blocky.js';
+import { loadConfig } from '../server/config.js';
+import { alignStart, chooseBucket, parseLogQuery, resolveRange } from '../server/range.js';
+import { baseDomain, parseGoTime } from '../server/sources/common.js';
+import { parseTsv } from '../server/sources/csv.js';
+import { goDurationMs, parseMysqlDsn, parsePostgresDsn } from '../server/sources/dsn.js';
+
+test('parses go-sql-driver MySQL DSNs as used in Blocky configs', () => {
+  assert.deepEqual(parseMysqlDsn('db_user:db_password@tcp(db_host_or_ip:3306)/db_name?charset=utf8mb4&parseTime=True&loc=Local'), {
+    user: 'db_user',
+    password: 'db_password',
+    database: 'db_name',
+    host: 'db_host_or_ip',
+    port: 3306,
+    timezone: 'local',
+  });
+  const o = parseMysqlDsn('user:p@ss:w/rd@tcp(10.0.0.5)/blocky?timeout=15s&tls=skip-verify');
+  assert.equal(o.user, 'user');
+  assert.equal(o.password, 'p@ss:w/rd');
+  assert.equal(o.host, '10.0.0.5');
+  assert.equal(o.port, 3306);
+  assert.equal(o.timezone, 'Z');
+  assert.equal(o.connectTimeout, 15000);
+  assert.deepEqual(o.ssl, { rejectUnauthorized: false });
+  assert.equal(parseMysqlDsn('root@unix(/run/mysqld/mysqld.sock)/q').socketPath, '/run/mysqld/mysqld.sock');
+  assert.equal(parseMysqlDsn('mysql://a:b%40c@db:3307/logs').password, 'b@c');
+  assert.equal(parseMysqlDsn('u:p@tcp([::1]:3306)/x').host, '::1');
+  assert.throws(() => parseMysqlDsn('no-slash'));
+});
+
+test('parses PostgreSQL targets', () => {
+  assert.deepEqual(parsePostgresDsn('postgres://user:pw@db:5432/blocky'), { connectionString: 'postgres://user:pw@db:5432/blocky' });
+  assert.deepEqual(parsePostgresDsn("host=db port=5433 user=blocky password='a b\\'c' dbname=logs sslmode=disable"), {
+    host: 'db',
+    port: 5433,
+    user: 'blocky',
+    password: "a b'c",
+    database: 'logs',
+  });
+  assert.throws(() => parsePostgresDsn('nonsense'));
+});
+
+test('go durations', () => {
+  assert.equal(goDurationMs('1m30s'), 90_000);
+  assert.equal(goDurationMs('250ms'), 250);
+  assert.equal(goDurationMs('abc'), null);
+});
+
+test('parses Go time strings', () => {
+  assert.equal(parseGoTime('2026-12-05 14:00:00.123456789+01:00'), Date.parse('2026-12-05T13:00:00.123Z'));
+  assert.equal(parseGoTime('2026-12-05 14:00:00+0000'), Date.parse('2026-12-05T14:00:00Z'));
+  assert.equal(parseGoTime('2026-12-05T14:00:00Z'), Date.parse('2026-12-05T14:00:00Z'));
+  assert.equal(parseGoTime(new Date(5)), 5);
+  assert.ok(Number.isNaN(parseGoTime('garbage')));
+});
+
+test('parses tab-separated CSV with quoted fields', () => {
+  const text = 'a\tb\t"TXT (""v=spf1"")"\n\nc\t"multi\nline"\td\r\n"x\ty"\t\n';
+  assert.deepEqual(parseTsv(text), [
+    ['a', 'b', 'TXT ("v=spf1")'],
+    ['c', 'multi\nline', 'd'],
+    ['x\ty', ''],
+  ]);
+});
+
+test('base domain heuristic', () => {
+  assert.equal(baseDomain('rr3---sn.googlevideo.com'), 'googlevideo.com');
+  assert.equal(baseDomain('news.bbc.co.uk'), 'bbc.co.uk');
+  assert.equal(baseDomain('nas.lan'), 'nas.lan');
+  assert.equal(baseDomain('localhost'), 'localhost');
+});
+
+test('time ranges and buckets', () => {
+  const now = Date.UTC(2026, 0, 1, 12, 7, 30);
+  assert.deepEqual(resolveRange(new URLSearchParams('range=1h'), { now }), { from: now - 3_600_000, to: now });
+  assert.deepEqual(resolveRange(new URLSearchParams('from=1000&to=2000')), { from: 1000, to: 2000 });
+  assert.throws(() => resolveRange(new URLSearchParams('range=2y')), /unknown range/);
+  assert.throws(() => resolveRange(new URLSearchParams('from=3000&to=2000')), /before/);
+  assert.equal(chooseBucket(3600), 60);
+  assert.equal(chooseBucket(86_400), 900);
+  assert.equal(chooseBucket(7 * 86_400), 7200);
+  assert.equal(chooseBucket(30 * 86_400), 43_200);
+  // Daily buckets align to the viewer's midnight (UTC+1 → 23:00 UTC).
+  assert.equal(alignStart(Date.UTC(2026, 0, 1, 12), 86_400, -60), Date.UTC(2025, 11, 31, 23));
+  assert.throws(() => parseLogQuery(new URLSearchParams('responseType=blocked')), /invalid format/);
+  assert.throws(() => parseLogQuery(new URLSearchParams('limit=5000')), /between/);
+});
+
+test('config validation', () => {
+  assert.equal(loadConfig({}).queryLog, null);
+  assert.equal(loadConfig({}).port, 8080);
+  const c = loadConfig({ QUERY_LOG_TYPE: 'timescale', QUERY_LOG_TARGET: 'postgres://x', BLOCKY_URL: 'http://blocky:4000' });
+  assert.equal(c.queryLog.type, 'postgresql');
+  assert.equal(c.queryLog.table, 'log_entries');
+  assert.throws(() => loadConfig({ QUERY_LOG_TYPE: 'oracle', QUERY_LOG_TARGET: 'x' }), /not supported/);
+  assert.throws(() => loadConfig({ QUERY_LOG_TYPE: 'csv' }), /QUERY_LOG_TARGET is required/);
+  assert.throws(() => loadConfig({ QUERY_LOG_TYPE: 'csv', QUERY_LOG_TARGET: '/x', QUERY_LOG_TABLE: 'x; drop' }), /table name/);
+  assert.throws(() => loadConfig({ AUTH_USERNAME: 'a' }), /both/);
+  assert.throws(() => loadConfig({ BLOCKY_URL: 'blocky:4000' }), /BLOCKY_URL/);
+});
+
+test('normalizes Blocky /api/stats', () => {
+  const s = normalizeBlockyStats({
+    start: '2026-01-01T10:20:00Z',
+    end: '2026-01-01T13:05:00Z',
+    summary: { queries: 10, blocked: 2, cached: 3, forwarded: 5, avgResponseMs: 12 },
+    byResponseType: { RESOLVED: 5, CACHED: 3, BLOCKED: 2 },
+    perHour: [{ hour: '2026-01-01T11:00:00Z', queries: 7, blocked: 1 }],
+    topClients: [{ name: 'a', count: 3 }],
+  });
+  assert.deepEqual(
+    s.timeline.map((p) => [new Date(p.t).toISOString().slice(11, 13), p.queries]),
+    [['10', 0], ['11', 7], ['12', 0], ['13', 0]],
+  );
+  assert.deepEqual(s.responseTypes[0], { name: 'RESOLVED', count: 5 });
+  assert.equal(s.topClients[0].blocked, null);
+  assert.equal(s.summary.clients, null);
+});
