@@ -91,6 +91,9 @@ export function parseLogQuery(params, now = Date.now()) {
     client: text(params, 'client', 255),
     responseType: text(params, 'responseType', 32, /^[A-Z_]+$/),
     queryType: text(params, 'queryType', 16, /^[A-Z0-9]+$/),
+    responseCode: text(params, 'responseCode', 16, /^[A-Z0-9]+$/),
+    upstream: text(params, 'upstream', 255),
+    group: text(params, 'group', 128),
     limit: int(params, 'limit', { min: 1, max: 500, fallback: 50 }),
     offset: int(params, 'offset', { min: 0, max: 1_000_000, fallback: 0 }),
   };

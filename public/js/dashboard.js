@@ -169,6 +169,36 @@ export function createDashboard({ info, onClientsLoaded, onGroupsLoaded }) {
       total,
       onSelect: fromQueryLog ? (i) => openLogs({ queryType: i.name }) : null,
     });
+    renderRankList($('response-codes'), stats.responseCodes ?? [], {
+      total,
+      onSelect: fromQueryLog ? (i) => openLogs({ responseCode: i.name }) : null,
+      selectable: (i) => /^[A-Z0-9]+$/.test(i.name),
+    });
+
+    // Only the query log knows upstreams and block reasons.
+    $('upstreams-card').hidden = !stats.upstreams;
+    $('block-lists-card').hidden = !stats.blockLists;
+    if (stats.upstreams) {
+      renderRankList($('upstreams'), stats.upstreams, {
+        total: sum.forwarded,
+        detail: (i) => `avg ${fmtMs(i.avgMs)}`,
+        title: (i) => `${i.name || '(empty)'}: ${fmtInt(i.count)} queries (${fmtPct(i.count, sum.forwarded)} of forwarded), average response time ${fmtMs(i.avgMs)}`,
+        empty: 'No queries forwarded upstream in this time range',
+        onSelect: (i) => openLogs({ upstream: i.name }),
+        selectable: (i) => Boolean(i.name),
+      });
+    }
+    if (stats.blockLists) {
+      renderRankList($('block-lists'), stats.blockLists, {
+        total: sum.blocked,
+        tone: () => 'blocked',
+        label: (i) => i.name || '(no group)',
+        title: (i) => `${i.name || '(no group)'}: ${fmtInt(i.count)} queries (${fmtPct(i.count, sum.blocked)} of blocked)`,
+        empty: 'Nothing blocked in this time range',
+        onSelect: (i) => openLogs({ group: i.name }),
+        selectable: (i) => Boolean(i.name),
+      });
+    }
     renderBlockyCard(live);
     onClientsLoaded?.(stats.topClients.map((c) => c.name));
     if (live?.lists?.denylist) onGroupsLoaded?.(Object.keys(live.lists.denylist));

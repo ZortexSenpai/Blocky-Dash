@@ -4,7 +4,17 @@
 // effective_tldp, answer, response_code, hostname).
 
 import { HttpError } from '../range.js';
-import { BLOCKED, CACHED, RESOLVED, denseTimeline, nameCounts, num, parseGoTime } from './common.js';
+import {
+  BLOCKED,
+  CACHED,
+  RESOLVED,
+  denseTimeline,
+  nameCounts,
+  num,
+  parseGoTime,
+  upstreamReason,
+  upstreamsFromReasons,
+} from './common.js';
 import { parseMysqlDsn, parsePostgresDsn } from './dsn.js';
 
 const CLIENT = "COALESCE(NULLIF(client_name, ''), client_ip)";
@@ -17,12 +27,21 @@ const epochSqlite = "CAST(strftime('%s', request_ts) AS INTEGER)";
 // (-13h) prefilter that lets SQLite use the request_ts index.
 const looseSqliteBound = (ms) => new Date(ms - 13 * 3_600_000).toISOString().slice(0, 19).replace('T', ' ');
 
+// The first blocklist group in a block reason: the text after "(" up to the first
+// ":", "," or ")". Same rule as blockGroupOf() in common.js.
+const sqliteInner = "substr(reason, instr(reason, '(') + 1)";
+const sqliteStop = (ch) => `COALESCE(NULLIF(instr(${sqliteInner}, '${ch}'), 0), 100000)`;
+const sqliteBlockGroup =
+  `COALESCE(CASE WHEN instr(reason, '(') = 0 THEN '' ELSE ` +
+  `substr(${sqliteInner}, 1, min(${sqliteStop(':')}, ${sqliteStop(',')}, ${sqliteStop(')')}) - 1) END, '')`;
+
 export const DIALECTS = {
   postgresql: {
     quote: (name) => name.split('.').map((p) => `"${p}"`).join('.'),
     like: 'ILIKE',
     time: (from, to) => ({ sql: 'request_ts >= ? AND request_ts < ?', params: [new Date(from), new Date(to)] }),
     bucket: (from, sec) => ({ sql: 'FLOOR((EXTRACT(EPOCH FROM request_ts) - ?) / ?)', params: [from / 1000, sec] }),
+    blockGroup: "COALESCE(substring(reason from '[(]([^:,)]*)'), '')",
     placeholders: (sql) => {
       let i = 0;
       return sql.replace(/\?/g, () => `$${++i}`);
@@ -34,6 +53,8 @@ export const DIALECTS = {
     time: (from, to) => ({ sql: 'request_ts >= ? AND request_ts < ?', params: [new Date(from), new Date(to)] }),
     // Relative to `from`, which the driver sends in the same zone the DATETIME values were written in.
     bucket: (from, sec) => ({ sql: 'FLOOR(TIMESTAMPDIFF(SECOND, ?, request_ts) / ?)', params: [new Date(from), sec] }),
+    // REGEXP_SUBSTR: MySQL 8.0+, MariaDB 10.0.5+
+    blockGroup: "COALESCE(SUBSTRING(REGEXP_SUBSTR(reason, '[(][^:,)]*'), 2), '')",
     placeholders: (sql) => sql,
   },
   sqlite: {
@@ -44,6 +65,7 @@ export const DIALECTS = {
       params: [looseSqliteBound(from), Math.floor(from / 1000), Math.ceil(to / 1000)],
     }),
     bucket: (from, sec) => ({ sql: `((${epochSqlite} - ?) / ?)`, params: [Math.floor(from / 1000), sec] }),
+    blockGroup: sqliteBlockGroup,
     placeholders: (sql) => sql,
   },
 };
@@ -94,7 +116,7 @@ export class SqlSource {
     const b = this.d.bucket(from, bucketSeconds);
     const domain = domains === 'base' ? "COALESCE(NULLIF(effective_tldp, ''), question_name)" : 'question_name';
 
-    const [summary, timeline, responseTypes, queryTypes, responseCodes, topDomains, topBlocked, topClients] =
+    const [summary, timeline, responseTypes, queryTypes, responseCodes, topDomains, topBlocked, topClients, upstreams, blockLists] =
       await Promise.all([
         this.exec(
           `SELECT COUNT(*) AS queries,
@@ -141,6 +163,22 @@ export class SqlSource {
            GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ?`,
           [...t.params, top],
         ),
+        // One row per upstream: Blocky writes "RESOLVED (<upstream>)".
+        this.exec(
+          `SELECT reason, COUNT(*) AS count, SUM(duration_ms) AS dur_sum, COUNT(duration_ms) AS dur_n
+           FROM ${T} WHERE ${t.sql} AND response_type = '${RESOLVED}' GROUP BY reason`,
+          t.params,
+        ),
+        // Needs REGEXP_SUBSTR on MySQL (8.0+); without it the card is left out.
+        this.exec(
+          `SELECT ${this.d.blockGroup} AS name, COUNT(*) AS count FROM ${T} WHERE ${t.sql} AND response_type = '${BLOCKED}'
+           GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ?`,
+          [...t.params, top],
+        ).catch((err) => {
+          if (!this.warnedBlockLists) console.warn(`[querylog] blocked-by-group breakdown unavailable: ${err.message}`);
+          this.warnedBlockLists = true;
+          return null;
+        }),
       ]);
 
     const s = summary[0] ?? {};
@@ -165,10 +203,12 @@ export class SqlSource {
       topDomains: nameCounts(topDomains),
       topBlocked: nameCounts(topBlocked),
       topClients: topClients.map((r) => ({ name: r.name ?? '', count: num(r.count), blocked: num(r.blocked) })),
+      upstreams: upstreamsFromReasons(upstreams, top),
+      blockLists: blockLists && nameCounts(blockLists),
     };
   }
 
-  async logs({ from, to, q, client, responseType, queryType, limit, offset }) {
+  async logs({ from, to, q, client, responseType, queryType, responseCode, upstream, group, limit, offset }) {
     const t = this.d.time(from, to);
     const where = [t.sql];
     const params = [...t.params];
@@ -188,6 +228,18 @@ export class SqlSource {
     if (queryType) {
       where.push('question_type = ?');
       params.push(queryType);
+    }
+    if (responseCode) {
+      where.push('response_code = ?');
+      params.push(responseCode);
+    }
+    if (upstream) {
+      where.push(`response_type = '${RESOLVED}' AND (reason = ? OR reason = ?)`);
+      params.push(upstreamReason(upstream), upstream);
+    }
+    if (group) {
+      where.push(`response_type = '${BLOCKED}' AND ${this.d.blockGroup} = ?`);
+      params.push(group);
     }
     const rows = await this.exec(
       `SELECT * FROM ${this.table} WHERE ${where.join(' AND ')} ORDER BY request_ts DESC LIMIT ? OFFSET ?`,

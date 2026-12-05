@@ -47,15 +47,25 @@ const ALLOWED = [
   ['updates.example-iot.net', 3],
 ];
 
+// [domain, weight, reason]. Reasons in the formats Blocky writes: "BLOCKED (group: rule, …)"
+// with the matching groups sorted, "BLOCKED CNAME (…)" for a blocked CNAME target, and
+// "BLOCKED (group)" from older versions or with log privacy.
 const BLOCKED_DOMAINS = [
-  ['googleads.g.doubleclick.net', 20, 'ads'],
-  ['app-measurement.com', 14, 'tracking'],
-  ['ads.example-adnetwork.com', 9, 'ads'],
-  ['telemetry.example-tv.com', 12, 'tracking'],
-  ['pagead2.googlesyndication.com', 10, 'ads'],
-  ['metrics.example-analytics.io', 7, 'tracking'],
-  ['malware-check.bad-domain.test', 2, 'malware'],
-  ['scorecardresearch.com', 5, 'tracking'],
+  ['googleads.g.doubleclick.net', 20, 'BLOCKED (ads: doubleclick.net)'],
+  ['app-measurement.com', 14, 'BLOCKED (tracking: app-measurement.com)'],
+  ['ads.example-adnetwork.com', 9, 'BLOCKED (ads: /^ads\\./)'],
+  ['telemetry.example-tv.com', 12, 'BLOCKED (smart-tv: telemetry.example-tv.com, tracking: example-tv.com)'],
+  ['pagead2.googlesyndication.com', 10, 'BLOCKED (ads: googlesyndication.com, tracking: googlesyndication.com)'],
+  ['metrics.example-analytics.io', 7, 'BLOCKED CNAME (tracking: example-analytics.io)'],
+  ['malware-check.bad-domain.test', 2, 'BLOCKED (malware)'],
+  ['scorecardresearch.com', 5, 'BLOCKED (tracking: scorecardresearch.com)'],
+];
+
+// [upstream, weight, typical extra latency in ms]
+const UPSTREAMS = [
+  ['tcp+udp:1.1.1.1', 45, 0],
+  ['tcp+udp:9.9.9.9', 35, 15],
+  ['https://dns.google/dns-query', 20, 40],
 ];
 
 const QTYPES = [
@@ -107,17 +117,15 @@ export function generateEntries({ from, to, perHour = 600, seed = 42 }) {
     let durationMs = 0;
 
     if (blocked) {
-      const [domain, , group] = pick(rand, BLOCKED_DOMAINS);
-      name = domain;
+      [name, , reason] = pick(rand, BLOCKED_DOMAINS);
       responseType = 'BLOCKED';
-      reason = `BLOCKED (${group})`;
       answer = qtype === 'AAAA' ? 'AAAA (::)' : qtype === 'A' ? 'A (0.0.0.0)' : '';
     } else {
       [name] = pick(rand, ALLOWED);
       const r = rand();
       if (name.endsWith('.lan')) {
         responseType = name === 'nas.lan' ? 'CUSTOMDNS' : 'CONDITIONAL';
-        reason = responseType === 'CUSTOMDNS' ? 'CUSTOM DNS' : 'CONDITIONAL (192.168.1.1)';
+        reason = responseType === 'CUSTOMDNS' ? 'CUSTOM DNS' : 'CONDITIONAL';
         durationMs = 1 + Math.floor(rand() * 3);
       } else if (r < 0.42) {
         responseType = 'CACHED';
@@ -126,10 +134,13 @@ export function generateEntries({ from, to, perHour = 600, seed = 42 }) {
         responseType = 'FILTERED';
         reason = 'FILTERED';
       } else {
+        const [upstream, , slower] = pick(rand, UPSTREAMS);
         responseType = 'RESOLVED';
-        reason = rand() < 0.5 ? 'RESOLVED (tcp+udp:1.1.1.1)' : 'RESOLVED (tcp+udp:9.9.9.9)';
-        durationMs = 4 + Math.floor(rand() * rand() * 120);
-        if (rand() < 0.02) responseCode = 'NXDOMAIN';
+        reason = `RESOLVED (${upstream})`;
+        durationMs = 4 + slower + Math.floor(rand() * rand() * 120);
+        const rc = rand();
+        if (rc < 0.02) responseCode = 'NXDOMAIN';
+        else if (rc < 0.025) responseCode = 'SERVFAIL';
       }
       if (responseCode === 'NOERROR' && responseType !== 'FILTERED') {
         if (qtype === 'A') answer = `A (142.250.${Math.floor(rand() * 255)}.${Math.floor(rand() * 255)})`;

@@ -10,7 +10,8 @@
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning server/index.js",
-    "test": "node --disable-warning=ExperimentalWarning --test",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\"",
+    "test:db": "node --disable-warning=ExperimentalWarning --test test/databases.test.js",
     "dev:seed": "node --disable-warning=ExperimentalWarning dev/seed.js",
     "dev:mock": "node dev/mock-blocky.js",
     "dev": "BLOCKY_URL=http://127.0.0.1:4000 QUERY_LOG_TYPE=sqlite QUERY_LOG_TARGET=dev/data/querylog.db node --disable-warning=ExperimentalWarning --watch-path=./server --watch-path=./public server/index.js"

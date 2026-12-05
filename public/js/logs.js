@@ -1,16 +1,32 @@
 import { $, api, debounce, fmtDay, fmtDayHm, fmtFull, fmtHm, fmtMs, fmtTime, h, isSameDay, responseLabel, setAlert } from './util.js';
 
 const FILTERS = ['q', 'client', 'responseType', 'queryType'];
+// Filters set by clicking through from the dashboard or a table cell, shown as chips.
+const CHIPS = { upstream: 'Upstream', group: 'Blocked by group', responseCode: 'Response code' };
 const LIVE_MS = 5000;
 
+// Same rules as upstreamOf() and blockGroupOf() in server/sources/common.js.
+const upstreamOf = (reason) => /^RESOLVED \((.*)\)$/.exec(reason)?.[1] ?? reason;
+const blockGroupOf = (reason) => /\(([^:,)]*)/.exec(reason)?.[1] ?? '';
+
+/** The parts of the response detail line; parts with a `filter` can be clicked. */
 function reasonDetail(e) {
-  const m = /\((.*)\)\s*$/.exec(e.reason || '');
+  const reason = e.reason || '';
+  const m = /\((.*)\)\s*$/.exec(reason);
   const parts = [];
-  if (m) parts.push(m[1]);
-  else if (e.reason && e.reason.replace(/\s+/g, '').toUpperCase() !== e.responseType) parts.push(e.reason);
-  if (e.responseCode && e.responseCode !== 'NOERROR') parts.push(e.responseCode);
-  return parts.join(' · ');
+  if (m) {
+    let filter = null;
+    if (e.responseType === 'RESOLVED') filter = ['upstream', upstreamOf(reason)];
+    else if (e.responseType === 'BLOCKED' && blockGroupOf(reason)) filter = ['group', blockGroupOf(reason)];
+    parts.push({ text: m[1], filter });
+  } else if (reason && reason.replace(/\s+/g, '').toUpperCase() !== e.responseType) {
+    parts.push({ text: reason });
+  }
+  if (e.responseCode && e.responseCode !== 'NOERROR') parts.push({ text: e.responseCode, filter: ['responseCode', e.responseCode] });
+  return parts;
 }
+
+const FILTER_TITLES = { upstream: 'Show only queries forwarded to this upstream', group: 'Show only queries blocked by this group', responseCode: 'Show only this response code' };
 
 export function createLogs({ info }) {
   const el = {
@@ -27,8 +43,9 @@ export function createLogs({ info }) {
     page: $('log-page'),
     card: $('logs-card'),
     alert: $('logs-alert'),
+    chips: $('log-chips'),
   };
-  const state = { custom: null, offset: 0, active: false, timer: null, seq: 0 };
+  const state = { custom: null, offset: 0, active: false, timer: null, seq: 0, chips: {} };
   el.limit.value = localStorage.getItem('blocky-dash:log-limit') || '50';
 
   function setCustomRange(from, to) {
@@ -50,7 +67,38 @@ export function createLogs({ info }) {
       p.set('range', el.range.value);
     }
     for (const f of FILTERS) if (el[f].value.trim()) p.set(f, el[f].value.trim());
+    for (const [name, value] of Object.entries(state.chips)) p.set(name, value);
     return p;
+  }
+
+  function renderChips() {
+    const chips = Object.entries(state.chips);
+    el.chips.hidden = !chips.length;
+    el.chips.replaceChildren(
+      ...chips.map(([name, value]) =>
+        h(
+          'span',
+          { class: 'chip' },
+          h('span', { class: 'chip-label' }, `${CHIPS[name]}:`),
+          h('span', { class: 'chip-value', title: value }, value),
+          h(
+            'button',
+            {
+              class: 'chip-remove',
+              type: 'button',
+              'aria-label': `Remove filter ${CHIPS[name]} ${value}`,
+              title: 'Remove filter',
+              onclick: () => {
+                delete state.chips[name];
+                renderChips();
+                changed();
+              },
+            },
+            '×',
+          ),
+        ),
+      ),
+    );
   }
 
   function syncHash() {
@@ -92,6 +140,10 @@ export function createLogs({ info }) {
   function filterBy(name, value) {
     if (name === 'q') el.q.value = value;
     else if (name === 'client') el.client.value = value;
+    else if (CHIPS[name]) {
+      state.chips[name] = value;
+      renderChips();
+    }
     changed();
   }
 
@@ -103,7 +155,12 @@ export function createLogs({ info }) {
       el.body.replaceChildren(
         ...entries.map((e) => {
           const client = e.clientName || e.clientIp;
-          const detail = reasonDetail(e);
+          const detail = reasonDetail(e).flatMap((part, i) => [
+            i ? ' · ' : null,
+            part.filter
+              ? h('button', { class: 'linkish', type: 'button', title: FILTER_TITLES[part.filter[0]], onclick: () => filterBy(...part.filter) }, part.text)
+              : part.text,
+          ]);
           return h(
             'tr',
             {},
@@ -124,7 +181,7 @@ export function createLogs({ info }) {
               'td',
               {},
               h('span', { class: `badge ${e.responseType === 'BLOCKED' ? 'blocked' : ''}`, title: e.reason }, responseLabel(e.responseType)),
-              detail ? h('span', { class: 'sub' }, detail) : null,
+              detail.length ? h('span', { class: 'sub' }, detail) : null,
             ),
             h('td', { class: 'answer', title: e.answer }, e.answer),
             h('td', { class: 'num' }, fmtMs(e.durationMs)),
@@ -161,6 +218,8 @@ export function createLogs({ info }) {
     setCustomRange(null);
     el.range.value = '24h';
     for (const f of FILTERS) el[f].value = '';
+    state.chips = {};
+    renderChips();
     changed();
   });
   el.live.addEventListener('change', () => {
@@ -181,6 +240,9 @@ export function createLogs({ info }) {
       setCustomRange(from && to ? from : null, to);
       if (!state.custom) el.range.value = ['15m', '1h', '24h', '7d', '30d', 'all'].includes(p.get('range')) ? p.get('range') : '24h';
       for (const f of FILTERS) el[f].value = p.get(f) ?? '';
+      state.chips = {};
+      for (const name of Object.keys(CHIPS)) if (p.get(name)) state.chips[name] = p.get(name);
+      renderChips();
       load();
     },
     leave() {
