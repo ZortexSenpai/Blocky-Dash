@@ -123,7 +123,8 @@ export class SqlSource {
              SUM(${IS_BLOCKED}) AS blocked,
              SUM(CASE WHEN response_type = '${CACHED}' THEN 1 ELSE 0 END) AS cached,
              SUM(CASE WHEN response_type = '${RESOLVED}' THEN 1 ELSE 0 END) AS forwarded,
-             AVG(duration_ms) AS avg_ms,
+             SUM(duration_ms) AS dur_sum,
+             COUNT(duration_ms) AS dur_n,
              COUNT(DISTINCT ${CLIENT}) AS clients
            FROM ${T} WHERE ${t.sql}`,
           t.params,
@@ -193,7 +194,8 @@ export class SqlSource {
         blocked: num(s.blocked),
         cached: num(s.cached),
         forwarded: num(s.forwarded),
-        avgResponseMs: queries && s.avg_ms !== null ? num(s.avg_ms) : null,
+        // Averaged here: MySQL rounds AVG() to 4 decimal places.
+        avgResponseMs: num(s.dur_n) ? num(s.dur_sum) / num(s.dur_n) : null,
         clients: num(s.clients),
       },
       timeline: denseTimeline(from, to, bucketSeconds, timeline),

@@ -111,6 +111,34 @@ function assertStatsEqual(actual, expected, label) {
   );
 }
 
+const second = (e) => Math.floor(e.time / 1000);
+const logKey = (e) =>
+  `${second(e)}|${e.clientIp}|${e.questionName}|${e.questionType}|${e.responseType}|${e.reason}|${e.answer}|${e.responseCode}`;
+
+/**
+ * Compares a page of log entries with the reference page. Databases order entries
+ * within one second by their milliseconds, CSV (whole seconds) by file order, so
+ * where a page boundary cuts through a second, either source may legitimately hold
+ * other entries of that second. Every other second must match exactly.
+ */
+function assertSamePage(got, want, all) {
+  assert.equal(got.length, want.length, 'page size');
+  if (!want.length) return;
+  const edges = new Set([second(want[0]), second(want.at(-1))]);
+  const inner = (list) => list.filter((e) => !edges.has(second(e))).map(logKey).sort();
+  assert.deepEqual(inner(got), inner(want), 'entries away from the page boundaries');
+  for (const s of edges) {
+    const gotKeys = got.filter((e) => second(e) === s).map(logKey);
+    assert.equal(gotKeys.length, want.filter((e) => second(e) === s).length, `entries in boundary second ${s}`);
+    const pool = all.filter((e) => second(e) === s).map(logKey);
+    for (const k of gotKeys) {
+      const i = pool.indexOf(k);
+      assert.ok(i >= 0, `unexpected entry ${k}`);
+      pool.splice(i, 1);
+    }
+  }
+}
+
 const STATS_CASES = [
   { range: '1h', domains: 'full', tzo: '0', top: '50' },
   { range: '24h', domains: 'full', tzo: '-60' },
@@ -169,11 +197,7 @@ export function sourceSuite(name, setup, { skip } = {}) {
         const { entries: got, hasMore } = await source.logs(f);
         const want = all.slice(f.offset, f.offset + f.limit);
         assert.equal(hasMore, all.length > f.offset + f.limit, 'hasMore');
-        assert.equal(got.length, want.length, 'page size');
-        // Entries within the same second may come back in any order; compare per second.
-        const key = (e) =>
-          `${Math.floor(e.time / 1000)}|${e.clientIp}|${e.questionName}|${e.questionType}|${e.responseType}|${e.reason}|${e.answer}|${e.responseCode}`;
-        assert.deepEqual(got.map(key).sort(), want.map(key).sort());
+        assertSamePage(got, want, all);
         for (const e of got) assert.equal(typeof e.time, 'number');
       });
     }
