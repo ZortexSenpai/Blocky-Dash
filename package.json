@@ -1,0 +1,25 @@
+{
+  "name": "blocky-dash",
+  "version": "0.1.0",
+  "description": "Lightweight web dashboard for the Blocky DNS proxy, with optional direct query-log database access",
+  "private": true,
+  "type": "module",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test",
+    "dev:seed": "node --disable-warning=ExperimentalWarning dev/seed.js",
+    "dev:mock": "node dev/mock-blocky.js",
+    "dev": "BLOCKY_URL=http://127.0.0.1:4000 QUERY_LOG_TYPE=sqlite QUERY_LOG_TARGET=dev/data/querylog.db node --disable-warning=ExperimentalWarning --watch-path=./server --watch-path=./public server/index.js"
+  },
+  "dependencies": {
+    "mysql2": "^3.26.1",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1"
+  }
+}
