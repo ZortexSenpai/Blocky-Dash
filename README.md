@@ -99,6 +99,8 @@ QUERY_LOG_TARGET: blocky_dash:change-me@tcp(mariadb:3306)/blocky?charset=utf8mb4
 TZ: Europe/Berlin   # same as the Blocky container, because of loc=Local
 ```
 
+With `loc=Local`, Blocky stores wall-clock times without a zone. Blocky Dash accounts for daylight saving time changes. Only the hour that repeats when the clocks go back is ambiguous: its queries may be counted in the wrong hour.
+
 ```sql
 CREATE USER 'blocky_dash'@'%' IDENTIFIED BY 'change-me';
 GRANT SELECT ON blocky.log_entries TO 'blocky_dash'@'%';

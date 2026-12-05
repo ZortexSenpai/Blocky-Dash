@@ -35,6 +35,27 @@ const sqliteBlockGroup =
   `COALESCE(CASE WHEN instr(reason, '(') = 0 THEN '' ELSE ` +
   `substr(${sqliteInner}, 1, min(${sqliteStop(':')}, ${sqliteStop(',')}, ${sqliteStop(')')}) - 1) END, '')`;
 
+/**
+ * Changes of the process' UTC offset (daylight saving time) in [from, to):
+ * `at` is the first millisecond of the new offset, `delta` the seconds it moved by.
+ */
+export function offsetChanges(from, to) {
+  const offset = (t) => -new Date(t).getTimezoneOffset();
+  const changes = [];
+  for (let t = from; t < to; t += 86_400_000) {
+    let lo = t;
+    let hi = Math.min(t + 86_400_000, to);
+    if (offset(lo) === offset(hi)) continue;
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (offset(mid) === offset(lo)) lo = mid;
+      else hi = mid;
+    }
+    changes.push({ at: hi, delta: (offset(hi) - offset(lo)) * 60 });
+  }
+  return changes;
+}
+
 export const DIALECTS = {
   postgresql: {
     quote: (name) => name.split('.').map((p) => `"${p}"`).join('.'),
@@ -52,7 +73,15 @@ export const DIALECTS = {
     like: 'LIKE',
     time: (from, to) => ({ sql: 'request_ts >= ? AND request_ts < ?', params: [new Date(from), new Date(to)] }),
     // Relative to `from`, which the driver sends in the same zone the DATETIME values were written in.
-    bucket: (from, sec) => ({ sql: 'FLOOR(TIMESTAMPDIFF(SECOND, ?, request_ts) / ?)', params: [new Date(from), sec] }),
+    // With loc=Local those are wall-clock times, so a DST change inside the range shifts every later
+    // difference by its delta: subtract it again for rows written after the change.
+    bucket: (from, sec, { to, localTime } = {}) => {
+      const changes = localTime ? offsetChanges(from, to) : [];
+      return {
+        sql: `FLOOR((TIMESTAMPDIFF(SECOND, ?, request_ts)${changes.map(() => ' - CASE WHEN request_ts >= ? THEN ? ELSE 0 END').join('')}) / ?)`,
+        params: [new Date(from), ...changes.flatMap((c) => [new Date(c.at), c.delta]), sec],
+      };
+    },
     // REGEXP_SUBSTR: MySQL 8.0+, MariaDB 10.0.5+
     blockGroup: "COALESCE(SUBSTRING(REGEXP_SUBSTR(reason, '[(][^:,)]*'), 2), '')",
     placeholders: (sql) => sql,
@@ -99,6 +128,8 @@ export class SqlSource {
     this.d = DIALECTS[dialect];
     this.conn = conn;
     this.table = this.d.quote(table);
+    // MySQL with loc=Local: DATETIME values are wall-clock times in this process' zone.
+    this.localTime = Boolean(conn.localTime);
   }
 
   async exec(sql, params) {
@@ -113,7 +144,7 @@ export class SqlSource {
   async stats({ from, to, bucketSeconds, domains = 'full', top = 10 }) {
     const T = this.table;
     const t = this.d.time(from, to);
-    const b = this.d.bucket(from, bucketSeconds);
+    const b = this.d.bucket(from, bucketSeconds, { to, localTime: this.localTime });
     const domain = domains === 'base' ? "COALESCE(NULLIF(effective_tldp, ''), question_name)" : 'question_name';
 
     const [summary, timeline, responseTypes, queryTypes, responseCodes, topDomains, topBlocked, topClients, upstreams, blockLists] =
@@ -279,8 +310,9 @@ export async function openPostgres(target) {
 
 export async function openMysql(target) {
   const { default: mysql } = await import('mysql2/promise');
+  const options = parseMysqlDsn(target);
   const pool = mysql.createPool({
-    ...parseMysqlDsn(target),
+    ...options,
     connectionLimit: 4,
     waitForConnections: true,
     dateStrings: false,
@@ -289,6 +321,7 @@ export async function openMysql(target) {
   return {
     exec: async (sql, params) => (await pool.query(sql, params))[0],
     close: () => pool.end(),
+    localTime: options.timezone === 'local',
   };
 }
 

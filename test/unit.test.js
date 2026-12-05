@@ -5,7 +5,7 @@ import { loadConfig } from '../server/config.js';
 import { alignStart, chooseBucket, parseLogQuery, resolveRange } from '../server/range.js';
 import { baseDomain, blockGroupOf, parseGoTime, upstreamOf, upstreamsFromReasons } from '../server/sources/common.js';
 import { parseTsv } from '../server/sources/csv.js';
-import { SqlSource } from '../server/sources/sql.js';
+import { DIALECTS, SqlSource, offsetChanges } from '../server/sources/sql.js';
 import { goDurationMs, parseMysqlDsn, parsePostgresDsn } from '../server/sources/dsn.js';
 
 test('parses go-sql-driver MySQL DSNs as used in Blocky configs', () => {
@@ -150,6 +150,40 @@ test('stats work without REGEXP_SUBSTR (MySQL 5.7), minus the group breakdown', 
   assert.equal(stats.blockLists, null);
   assert.deepEqual(stats.upstreams, []);
   assert.equal(stats.summary.queries, 0);
+});
+
+test('MySQL loc=Local buckets stay right across a DST change', () => {
+  const saved = process.env.TZ;
+  try {
+    process.env.TZ = 'Europe/Berlin';
+    const from = Date.UTC(2026, 9, 21, 15, 0); // CEST, +02:00
+    const to = Date.UTC(2026, 10, 20, 15, 0); // CET, +01:00
+    assert.deepEqual(offsetChanges(from, to), [{ at: Date.UTC(2026, 9, 25, 1), delta: -3600 }]);
+    assert.deepEqual(offsetChanges(Date.UTC(2026, 10, 1), Date.UTC(2026, 11, 1)), []);
+
+    // What MySQL computes on wall-clock DATETIMEs, with the CASE terms from the dialect.
+    const wall = (t) => t - new Date(t).getTimezoneOffset() * 60_000;
+    const sec = 43_200;
+    const b = DIALECTS.mysql.bucket(from, sec, { to, localTime: true });
+    assert.equal((b.sql.match(/CASE WHEN/g) ?? []).length, 1);
+    const [, at, delta] = b.params;
+    const mysqlBucket = (t) => Math.floor(((wall(t) - wall(from)) / 1000 - (wall(t) >= wall(at.getTime()) ? delta : 0)) / sec);
+    for (let t = from; t < to; t += 3_599_000) {
+      // The hour that repeats when clocks go back cannot be told apart in a zone-less DATETIME.
+      if (t >= Date.UTC(2026, 9, 25, 0) && t < Date.UTC(2026, 9, 25, 1)) continue;
+      assert.equal(mysqlBucket(t), Math.floor((t - from) / 1000 / sec), new Date(t).toISOString());
+    }
+    assert.deepEqual(DIALECTS.mysql.bucket(from, sec, { to, localTime: false }).params.length, 2);
+
+    process.env.TZ = 'America/New_York';
+    assert.deepEqual(offsetChanges(Date.UTC(2026, 2, 1), Date.UTC(2026, 11, 1)), [
+      { at: Date.UTC(2026, 2, 8, 7), delta: 3600 },
+      { at: Date.UTC(2026, 10, 1, 6), delta: -3600 },
+    ]);
+  } finally {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  }
 });
 
 test('validates the query log filters', () => {
