@@ -101,7 +101,7 @@ function assertStatsEqual(actual, expected, label) {
   assert.deepEqual(restA, restB, `${label}: summary`);
   assert.ok(close(a, b), `${label}: avgResponseMs ${a} vs ${b}`);
   assert.deepEqual(actual.timeline, expected.timeline, `${label}: timeline`);
-  for (const key of ['responseTypes', 'queryTypes', 'responseCodes', 'topDomains', 'topBlocked', 'topClients', 'blockLists']) {
+  for (const key of ['responseTypes', 'queryTypes', 'responseCodes', 'topDomains', 'topAllowed', 'topBlocked', 'topClients', 'blockLists']) {
     assert.deepEqual(actual[key], expected[key], `${label}: ${key}`);
   }
   const strip = (list) => list.map(({ avgMs, ...rest }) => rest);

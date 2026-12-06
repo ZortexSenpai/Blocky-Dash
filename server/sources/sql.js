@@ -19,6 +19,8 @@ import { parseMysqlDsn, parsePostgresDsn } from './dsn.js';
 
 const CLIENT = "COALESCE(NULLIF(client_name, ''), client_ip)";
 const IS_BLOCKED = `CASE WHEN response_type = '${BLOCKED}' THEN 1 ELSE 0 END`;
+// Everything but BLOCKED, as the dashboard's "allowed" = queries - blocked.
+const NOT_BLOCKED = `(response_type IS NULL OR response_type <> '${BLOCKED}')`;
 
 const epochSqlite = "CAST(strftime('%s', request_ts) AS INTEGER)";
 
@@ -147,7 +149,7 @@ export class SqlSource {
     const b = this.d.bucket(from, bucketSeconds, { to, localTime: this.localTime });
     const domain = domains === 'base' ? "COALESCE(NULLIF(effective_tldp, ''), question_name)" : 'question_name';
 
-    const [summary, timeline, responseTypes, queryTypes, responseCodes, topDomains, topBlocked, topClients, upstreams, blockLists] =
+    const [summary, timeline, responseTypes, queryTypes, responseCodes, topDomains, topAllowed, topBlocked, topClients, upstreams, blockLists] =
       await Promise.all([
         this.exec(
           `SELECT COUNT(*) AS queries,
@@ -182,6 +184,11 @@ export class SqlSource {
         ),
         this.exec(
           `SELECT ${domain} AS name, COUNT(*) AS count FROM ${T} WHERE ${t.sql}
+           GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ?`,
+          [...t.params, top],
+        ),
+        this.exec(
+          `SELECT ${domain} AS name, COUNT(*) AS count FROM ${T} WHERE ${t.sql} AND ${NOT_BLOCKED}
            GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ?`,
           [...t.params, top],
         ),
@@ -234,6 +241,7 @@ export class SqlSource {
       queryTypes: nameCounts(queryTypes),
       responseCodes: nameCounts(responseCodes),
       topDomains: nameCounts(topDomains),
+      topAllowed: nameCounts(topAllowed),
       topBlocked: nameCounts(topBlocked),
       topClients: topClients.map((r) => ({ name: r.name ?? '', count: num(r.count), blocked: num(r.blocked) })),
       upstreams: upstreamsFromReasons(upstreams, top),

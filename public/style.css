@@ -563,6 +563,14 @@ main {
   gap: 16px;
 }
 
+/* One row of equal columns, however many of its cards are shown. */
+.grid-row {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 16px;
+}
+
 .dash-content {
   display: grid;
   gap: 16px;
@@ -1239,10 +1247,16 @@ button.rank-row:hover {
   .tiles {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+
+  .grid-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: row;
+  }
 }
 
 @media (max-width: 960px) {
-  .grid-3 {
+  .grid-3,
+  .grid-row {
     grid-template-columns: minmax(0, 1fr);
   }
 

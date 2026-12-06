@@ -142,6 +142,15 @@ export function createDashboard({ info, onClientsLoaded, onGroupsLoaded }) {
 
     const total = sum.queries;
     renderRankList($('top-domains'), stats.topDomains, { total, onSelect: fromQueryLog ? (i) => openLogs({ q: i.name }) : null });
+    // Blocky's own statistics have no list of allowed domains.
+    $('top-allowed-card').hidden = !stats.topAllowed;
+    if (stats.topAllowed) {
+      renderRankList($('top-allowed'), stats.topAllowed, {
+        total,
+        empty: 'No allowed queries in this time range',
+        onSelect: (i) => openLogs({ q: i.name }),
+      });
+    }
     renderRankList($('top-blocked'), stats.topBlocked, {
       total,
       tone: () => 'blocked',

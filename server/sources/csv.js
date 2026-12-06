@@ -122,6 +122,7 @@ export function aggregate(entries, { from, to, bucketSeconds, domains = 'full', 
   const queryTypes = new Map();
   const responseCodes = new Map();
   const doms = new Map();
+  const allowedDoms = new Map();
   const blockedDoms = new Map();
   const blockLists = new Map();
   const upstreams = new Map();
@@ -152,7 +153,8 @@ export function aggregate(entries, { from, to, bucketSeconds, domains = 'full', 
     if (isBlocked) {
       inc(blockedDoms, domain);
       inc(blockLists, blockGroupOf(e.reason));
-    } else if (e.responseType === RESOLVED) {
+    } else inc(allowedDoms, domain);
+    if (e.responseType === RESOLVED) {
       const u = upstreams.get(e.reason) ?? { reason: e.reason, count: 0, dur_sum: 0, dur_n: 0 };
       u.count++;
       if (e.durationMs !== null && Number.isFinite(e.durationMs)) {
@@ -174,6 +176,7 @@ export function aggregate(entries, { from, to, bucketSeconds, domains = 'full', 
     queryTypes: top(queryTypes, n),
     responseCodes: top(responseCodes, n),
     topDomains: top(doms, n),
+    topAllowed: top(allowedDoms, n),
     topBlocked: top(blockedDoms, n),
     topClients: top(clients, n).map((c) => ({ ...c, blocked: clientBlocked.get(c.name) ?? 0 })),
     upstreams: upstreamsFromReasons(upstreams.values(), n),
