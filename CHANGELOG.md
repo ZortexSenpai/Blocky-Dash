@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.0](https://github.com/ZortexSenpai/Blocky-Dash/compare/v1.1.0...v1.2.0) (2026-12-06)
+
+### Features
+
+* top allowed domains card ([2d548c7](https://github.com/ZortexSenpai/Blocky-Dash/commit/2d548c73edda3623b4e622f83b15568d3ecfb26fdced189e6496a68fe04229ce))
+
 ## [1.1.0](https://github.com/ZortexSenpai/Blocky-Dash/compare/v1.0.0...v1.1.0) (2026-12-05)
 
 ### Features
