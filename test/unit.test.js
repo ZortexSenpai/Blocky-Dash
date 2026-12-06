@@ -4,7 +4,7 @@ import { normalizeBlockyStats } from '../server/blocky.js';
 import { loadConfig } from '../server/config.js';
 import { alignStart, chooseBucket, parseLogQuery, resolveRange } from '../server/range.js';
 import { baseDomain, blockGroupOf, parseGoTime, upstreamOf, upstreamsFromReasons } from '../server/sources/common.js';
-import { parseTsv } from '../server/sources/csv.js';
+import { aggregate, parseTsv } from '../server/sources/csv.js';
 import { DIALECTS, SqlSource, offsetChanges } from '../server/sources/sql.js';
 import { goDurationMs, parseMysqlDsn, parsePostgresDsn } from '../server/sources/dsn.js';
 
@@ -137,6 +137,32 @@ test('takes block groups and upstreams out of Blocky reasons', () => {
     ],
   );
   assert.equal(upstreamsFromReasons([{ reason: 'RESOLVED (a)', count: 1 }, { reason: 'RESOLVED (b)', count: 2 }], 1).length, 1);
+});
+
+test('top allowed domains count every response but BLOCKED', () => {
+  const entry = (questionName, responseType) => ({
+    time: 1000, clientIp: '192.168.1.10', clientName: '', durationMs: 5, reason: '',
+    responseType, responseCode: 'NOERROR', questionType: 'A', questionName, answer: '', hostname: '',
+  });
+  const stats = aggregate(
+    [
+      entry('a.example', 'RESOLVED'),
+      entry('a.example', 'CACHED'),
+      entry('a.example', 'CUSTOMDNS'),
+      entry('b.example', 'BLOCKED'),
+      entry('b.example', 'RESOLVED'),
+      entry('c.example', 'BLOCKED'),
+    ],
+    { from: 0, to: 60_000, bucketSeconds: 60 },
+  );
+  assert.deepEqual(stats.topAllowed, [
+    { name: 'a.example', count: 3 },
+    { name: 'b.example', count: 1 },
+  ]);
+  assert.deepEqual(stats.topBlocked, [
+    { name: 'b.example', count: 1 },
+    { name: 'c.example', count: 1 },
+  ]);
 });
 
 test('stats work without REGEXP_SUBSTR (MySQL 5.7), minus the group breakdown', async () => {

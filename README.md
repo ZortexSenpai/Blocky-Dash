@@ -7,7 +7,7 @@ It runs as one small container with no build step, and it can read Blocky's quer
 
 ## Features
 
-- **Dashboard**: query count, blocked share, cache hit rate, average response time and active clients, for the last hour up to 30 days. A stacked timeline shows allowed vs. blocked queries. Lists show the top domains (full or grouped by base domain), top blocked domains, top clients with their blocked share, and response types, record types and response codes.
+- **Dashboard**: query count, blocked share, cache hit rate, average response time and active clients, for the last hour up to 30 days. A stacked timeline shows allowed vs. blocked queries. Lists show the top domains (full or grouped by base domain), top allowed and top blocked domains, top clients with their blocked share, and response types, record types and response codes.
 - **Breakdowns**: how many queries each upstream resolver answered and how fast, and which denylist group blocked how many queries. Click a column, domain, client, upstream, group or type to open the matching queries.
 - **Query log**: filter by time range, domain, client, response type and record type, page through the results, or follow new queries in live mode. Filters for an upstream, a block group or a response code come from the dashboard, or from clicking them in the table.
 - **Blocking control**: blocking status in the header. Pause for 5 min, 15 min, 1 h or until resumed, optionally only for some groups. Resume with one click.
